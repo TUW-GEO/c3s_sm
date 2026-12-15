@@ -1,0 +1,45 @@
+# Dependabot configuration
+# Docs: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+#
+# Goal: as few PRs as possible (at most one per ecosystem at a time).
+# - Python: c3s_sm is a library, its dependencies in pyproject.toml are
+#   deliberately not pinned (users get the latest versions on install), so
+#   regular version updates are switched off. Only security fixes are
+#   proposed, bundled into ONE PR, and only if a version bound in
+#   pyproject.toml actually excludes the fixed version.
+# - GitHub Actions: one grouped PR per month with all version updates.
+#
+# Note: Dependabot cannot merge different ecosystems into a single PR.
+
+version: 2
+updates:
+  # Python dependencies ([project] dependencies in pyproject.toml)
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    # 0 = no regular version-update PRs (security updates are not affected)
+    open-pull-requests-limit: 0
+    # Only change a requirement if its range does not allow the new version
+    versioning-strategy: "increase-if-necessary"
+    groups:
+      python-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+
+  # Versions of the GitHub Actions used in .github/workflows
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      github-actions-security:
+        applies-to: security-updates
+        patterns:
+          - "*"

@@ -8,7 +8,7 @@ import os
 import netCDF4 as nc
 import numpy as np
 from datetime import timedelta
-from netCDF4 import num2date
+from netCDF4 import num2date, default_fillvals
 
 from smecv_grid.grid import SMECV_Grid_v052
 from pygeobase.object_base import Image
@@ -23,7 +23,35 @@ from datetime import datetime
 from cadati.dekad import dekad_index, dekad_startdate_from_date
 
 from c3s_sm.const import fntempl
-from c3s_sm.misc import _parse
+from c3s_sm.misc import _parse, file_rank, parse_file
+from c3s_sm.versions import subversion_code
+
+#: Name of the (pseudo) parameter that contains the subversion of the image
+#: file (from the file name) as integer code, see
+#: :func:`c3s_sm.versions.subversion_code`
+SUBVERSION_VAR = 'subversion'
+SUBVERSION_ATTRS = {
+    'long_name': 'Subversion of the image file the data was taken from',
+    'comment': 'Subversion X.Y (from file name, e.g. v202505.2.0 -> X=2, '
+               'Y=0) encoded as X*100+Y. If multiple files were available '
+               'for a time stamp, the latest subversion was used.',
+}
+
+def _fill_dtype(dtype, fillval) -> np.dtype:
+    """
+    Keep the dtype of the image data if the fill value can be represented,
+    otherwise promote it (e.g. int data with NaN fill value -> float).
+    """
+    dtype = np.dtype(dtype)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            if np.array(fillval, dtype=dtype) == fillval:
+                return dtype
+    except (OverflowError, ValueError, TypeError):
+        pass
+    return np.result_type(dtype, np.asarray(fillval).dtype)
+
 
 _default_fillvalues = {'sm': np.nan, 'sm_uncertainty': np.nan, 't0': np.nan}
 
@@ -39,7 +67,8 @@ class C3SImg(ImageBase):
                  mode='r',
                  subgrid=SMECV_Grid_v052(None),
                  flatten=False,
-                 fillval=_default_fillvalues):
+                 fillval=_default_fillvalues,
+                 fntempl=fntempl):
         """
         Parameters
         ----------
@@ -64,8 +93,14 @@ class C3SImg(ImageBase):
             np.nan can lead to a change in dtype for some (int) parameters.
             - `None` will use the fill value from the netcdf file e.g. -9999
             for SM.
+        fntempl: str or list[str], optional
+            Filename templates, used to parse the subversion from the file
+            name if the parameter `subversion` is requested (see
+            :const:`c3s_sm.interface.SUBVERSION_VAR`).
         """
         super(C3SImg, self).__init__(filename, mode=mode)
+
+        self.fntempl = fntempl
 
         self.parameters = np.atleast_1d(parameters) \
             if parameters is not None else np.array([])
@@ -119,6 +154,12 @@ class C3SImg(ImageBase):
 
             parameters = list(self.parameters)
 
+            add_subversion = False
+            if SUBVERSION_VAR in parameters and \
+                    SUBVERSION_VAR not in ds.variables:
+                parameters.remove(SUBVERSION_VAR)
+                add_subversion = True
+
             for parameter in parameters:
                 metadata = {}
                 param = ds.variables[parameter]
@@ -132,20 +173,18 @@ class C3SImg(ImageBase):
                 for attr in param.ncattrs():
                     metadata[attr] = param.getncattr(attr)
 
-                if parameter in self.fillval:
-                    if self.fillval[parameter] is None:
-                        self.fillval[parameter] = data.fill_value
-
-                    common_dtype = np.result_type(
-                        *([data.dtype] + [type(self.fillval[parameter])]))
-                    self.fillval[parameter] = np.array(
-                        [self.fillval[parameter]], dtype=common_dtype)[0]
-
-                    data = data.astype(common_dtype)
-                    data = data.filled(self.fillval[parameter])
-                else:
-                    self.fillval[parameter] = data.fill_value
-                    data = data.filled()
+                fv = self.fillval.get(parameter, None)
+                if fv is None:
+                    # netcdf _FillValue, or the netcdf default fill value
+                    # (instead of numpy's 999999 that may not fit the dtype)
+                    fv = getattr(param, '_FillValue', None)
+                    if fv is None:
+                        fv = default_fillvals.get(data.dtype.str[1:],
+                                                  data.fill_value)
+                dtype = _fill_dtype(data.dtype, fv)
+                self.fillval[parameter] = np.array([fv], dtype=dtype)[0]
+                data = np.ma.asarray(data).astype(dtype).filled(
+                    self.fillval[parameter])
 
                 data = np.flipud(data)
                 data = data.flatten()
@@ -154,6 +193,18 @@ class C3SImg(ImageBase):
 
                 param_img[parameter] = data
                 param_meta[parameter] = metadata
+
+            if add_subversion:
+                shape = (ds.dimensions['lat'].size, ds.dimensions['lon'].size)
+                self.shape = shape
+                args = parse_file(self.filename, self.fntempl) or {}
+                code = subversion_code(args.get('version', ''),
+                                       args.get('subversion'))
+                param_img[SUBVERSION_VAR] = np.full(
+                    shape[0] * shape[1], code, dtype=np.int16)
+                param_meta[SUBVERSION_VAR] = dict(SUBVERSION_ATTRS,
+                                                  image_missing=0)
+                self.fillval[SUBVERSION_VAR] = np.int16(-1)
 
             global_attrs = ds.__dict__
             global_attrs['timestamp'] = str(timestamp)
@@ -265,7 +316,7 @@ class C3S_Nc_Img_Stack(MultiTemporalImageBase):
                  parameters='sm',
                  subgrid=SMECV_Grid_v052(None),
                  flatten=False,
-                 solve_ambiguity='sort_last',
+                 solve_ambiguity='latest',
                  fntempl=fntempl,
                  subpath_templ=("%Y",),
                  fillval=None):
@@ -280,9 +331,13 @@ class C3S_Nc_Img_Stack(MultiTemporalImageBase):
             Subset of the image to read
         flatten : bool, optional (default: False)
             Flatten the read image to a 1D array instead of a 2D array
-        solve_ambiguity : str, optional (default: 'sort_last')
+        solve_ambiguity : str, optional (default: 'latest')
             Method to solve ambiguous time stamps, e.g. if a reprocessing
             was performed.
+                - latest (default): uses the file with the latest subversion
+                    (parsed from the file name, e.g. v202505.2.0 replaces
+                    v202505.0.0). For the same subversion, the CDR file is
+                    preferred over the ICDR file.
                 - error: raises error in case of ambiguity
                 - sort_last (default): uses the last file when sorted by file
                     name, in case that multiple files are found.
@@ -303,16 +358,18 @@ class C3S_Nc_Img_Stack(MultiTemporalImageBase):
         """
 
         self.data_path = data_path
+        if isinstance(fntempl, str):
+            fntempl = [fntempl]
+
         ioclass_kwargs = {
             'parameters': parameters,
             'subgrid': subgrid,
             'flatten': flatten,
-            'fillval': fillval
+            'fillval': fillval,
+            'fntempl': fntempl,
         }
 
-        if isinstance(fntempl, str):
-            fntempl = [fntempl]
-
+        self.fntempl_list = fntempl
         self.fname_args, fntempl = self._parse_filename(fntempl)
 
         if self.fname_args is None:
@@ -363,7 +420,12 @@ class C3S_Nc_Img_Stack(MultiTemporalImageBase):
             raise IOError("No file found for {:}".format(timestamp.ctime()))
         if len(filename) > 1:
             filename = sorted(filename)
-            if self.solve_ambiguity == 'sort_last':
+            if self.solve_ambiguity == 'latest':
+                ranked = sorted(
+                    filename,
+                    key=lambda f: (file_rank(f, self.fntempl_list), f))
+                filename = [ranked[-1]]
+            elif self.solve_ambiguity == 'sort_last':
                 warnings.warn(
                     f'Ambiguous file for {str(timestamp)} found.'
                     f' Sort and use last: {filename[-1]}, skipped {filename[:-1]}'

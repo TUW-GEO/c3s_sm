@@ -3,9 +3,36 @@ from datetime import datetime
 import pandas as pd
 import click
 from c3s_sm.download import download_and_extract, first_missing_date
-from c3s_sm.misc import get_first_image_date, get_last_image_date, img_infer_file_props
+from c3s_sm.misc import (
+    get_first_image_date, get_last_image_date, img_infer_file_props,
+    img_inventory
+)
 from c3s_sm.reshuffle import img2ts, extend_ts
-from c3s_sm.const import fntempl as _default_template, check_api_read, cds_api_url
+from c3s_sm.const import fntempl as _default_template
+from c3s_sm.cds import (CDSDataset, load_config, check_api_read,
+                        DEFAULT_CONFIG)
+from c3s_sm.versions import split_version
+
+_fntempl_help = (
+    "In case image files don't follow the usual naming convention, a custom "
+    "template can be given here. Must contain the fields {product}, {freq}, "
+    "{datetime} and {version} (optionally {record}, {subversion}).")
+
+_version_help = (
+    "The C3S SM product version to download. One of: "
+    "1) `latest`: The latest CDR version on the CDS. "
+    "2) A CDR version, e.g. `v202505`: For each date the latest available "
+    "sub-version of this CDR is downloaded (e.g. v202505_2 replaces v202505 "
+    "where available). Use this to keep a record up-to-date. "
+    "3) An exact CDS version, e.g. `v202505_1`: Only this version is "
+    "downloaded. Use `c3s_sm cds_info` to list the versions on the CDS.")
+
+_config_help = (
+    "Path to a yaml file to override the mapping between this package and "
+    "the CDS request (field names and values). Only needed if fields / "
+    "values were renamed on the CDS and the automatic matching fails. "
+    "See c3s_sm.cds.load_config. Can also be set via the environment "
+    "variable C3S_SM_CDS_CONFIG.")
 
 
 @click.command(
@@ -24,7 +51,7 @@ from c3s_sm.const import fntempl as _default_template, check_api_read, cds_api_u
     '--enddate',
     '-e',
     type=click.STRING,
-    default=str(datetime.now().date()),
+    default=None,
     help="Enddate in format YYYY-MM-DD. If not given, "
     "then the current date is used.")
 @click.option(
@@ -33,23 +60,21 @@ from c3s_sm.const import fntempl as _default_template, check_api_read, cds_api_u
     type=click.STRING,
     default='combined',
     help="The C3S SM sensor product to download. Choose one of "
-    "combined, active, passive.")
+    f"{', '.join(DEFAULT_CONFIG['products'])} (or a product added in the "
+    "config file).")
 @click.option(
     "-f",
     "--freq",
     type=click.STRING,
     default="daily",
     help="The C3S SM sensor product temporal sampling frequency to download. "
-    "Choose one of: daily, dekadal, monthly.")
+    f"Choose one of: {', '.join(DEFAULT_CONFIG['freqs'])}.")
 @click.option(
     "-v",
     '--version',
     type=click.STRING,
-    default="v202505",
-    help="The C3S SM product version to download. "
-    "Choose one that is on the CDS: "
-    "e.g. deprecated_v20191, v201706, v201812, "
-    "v201912_1, v202012, v202212, v202312, v202505")
+    default="latest",
+    help=_version_help)
 @click.option(
     "-k",
     "--keep",
@@ -58,12 +83,26 @@ from c3s_sm.const import fntempl as _default_template, check_api_read, cds_api_u
     help="Also keep the original, temporarily downloaded image stack "
     "instead of deleting it after extracting individual images.")
 @click.option(
+    "--skip_existing",
+    type=click.BOOL,
+    default=True,
+    help="Do not download images that already exist in PATH (with the same "
+         "or a newer sub-version).")
+@click.option(
+    "--config",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=_config_help)
+@click.option(
     "--cds_token",
     type=click.STRING,
     default=None,
     help="To identify with the CDS. Required if no .cdsapirc file exists in "
          "the home directory (see documentation). You can find your token/key "
          "on your CDS user profile page.")
+@click.option("--dry-run", type=click.BOOL, default=False,
+              help="Do not actually download the images, only print the "
+                   "planned requests.")
 def cli_download(path,
                  startdate,
                  enddate,
@@ -71,7 +110,10 @@ def cli_download(path,
                  freq,
                  version,
                  keep,
-                 cds_token=None):
+                 skip_existing=True,
+                 config=None,
+                 cds_token=None,
+                 dry_run=False):
     """
     Download C3S SM data within a chosen period. NOTE: Before using this
     program, create a CDS account and set up a `.cdsapirc` file as described
@@ -82,7 +124,7 @@ def cli_download(path,
     -------------------
     PATH: string (required)
         Path where the downloaded C3S SM images are stored.
-        Make sure to set up the CDS API for your account as describe in
+        Make sure to set up the CDS API for your account as described in
         https://cds.climate.copernicus.eu/how-to-api
     """
     # The docstring above is slightly different to the normal python one to
@@ -90,23 +132,44 @@ def cli_download(path,
 
     if cds_token is not None:
         os.environ["CDSAPI_KEY"] = cds_token
-    check_api_read()
+    if not dry_run:
+        check_api_read()
 
     startdate = pd.to_datetime(startdate)
-    enddate = pd.to_datetime(enddate)
+    enddate = pd.to_datetime(enddate or str(datetime.now().date()))
+
+    cds = CDSDataset.from_cds(config=load_config(config))
+    versions = cds.resolve_versions(version)
 
     print(f"Downloading C3S SM CDR/ICDR {freq} {product} {version} "
+          f"({', '.join(versions)}) "
           f"from {startdate.isoformat()} to {enddate.isoformat()} "
           f"into {path}.")
 
-    download_and_extract(
+    jobs = download_and_extract(
         path,
         startdate=startdate,
         enddate=enddate,
         product=product,
         freq=freq,
         version=version,
-        keep_original=keep)
+        keep_original=keep,
+        skip_existing=skip_existing,
+        dry_run=dry_run,
+        cds=cds)
+
+    _print_jobs(jobs, dry_run)
+
+
+def _print_jobs(jobs, dry_run=False):
+    if len(jobs) == 0:
+        print("Nothing to download.")
+        return
+    word = "Planned" if dry_run else "Submitted"
+    print(f"{word} {len(jobs)} request(s):")
+    for j in jobs:
+        print(f"  {j['version']} {j['record']}: {min(j['dates']).date()} to "
+              f"{max(j['dates']).date()} ({len(j['dates'])} images)")
 
 
 @click.command(
@@ -118,9 +181,21 @@ def cli_download(path,
     "--fntempl",
     type=click.STRING,
     default=None,
-    help="In case files don't follow the usual naming convention, "
-    "a custom template can be given here. Must contain fields "
-    "`freq`, `prod`, `vers` and `datetime`")
+    help=_fntempl_help)
+@click.option(
+    "-v",
+    '--version',
+    type=click.STRING,
+    default=None,
+    help="Version to synchronise. By default, the CDR version of the local "
+         "files is used (e.g. v202505) and for each date the latest available "
+         "sub-version (v202505, v202505_1, ...) is downloaded. Other options "
+         "as for `c3s_sm download --version`.")
+@click.option(
+    "--config",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=_config_help)
 @click.option(
     "--cds_token",
     type=click.STRING,
@@ -128,17 +203,21 @@ def cli_download(path,
     help="To identify with the CDS. Required if no .cdsapirc file exists in "
          "the home directory (see documentation). You can find your token/key "
          "on your CDS user profile page.")
-@click.option("--dry-run", is_flag=False, default=False,
+@click.option("--dry-run", type=click.BOOL, default=False,
               help="Do not actually download the images. Returns the "
-                   "chosen options instead. Can be grabbed with eg."
-                   "`read v1 v2 ... <<< $(c3s_sm update_img ...)`")
-def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
+                   "chosen options instead: path, start date, frequency, "
+                   "version, product. Can be grabbed with e.g. "
+                   "`read p s f v pr <<< $(c3s_sm update_img ...)`")
+def cli_update_img(path, fntempl, version=None, config=None, cds_token=None,
+                   dry_run=False):
     """
-    Extend a locally existing C3S SM record by downloading new files that
-    don't yet exist locally.
-    This will find the latest available local file, and download all
-    available extensions.
-    NOTE: Use the `c3s_sm download` program first do create a local record
+    Synchronise a locally existing C3S SM record with the CDS. Downloads
+    1) all new images after the last local image, and 2) images that
+    were replaced on the CDS by a newer sub-version of the same CDR version
+    (e.g. v202505_2 replaces v202505 for some dates). For each date, the latest
+    available sub-version is used.
+    Product, frequency and CDR version are taken from the local files.
+    NOTE: Use the `c3s_sm download` program first to create a local record
     to update with this function.
 
     \b
@@ -146,7 +225,7 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
     -------------------
     PATH: string
         Path where previously downloaded C3S SM images are stored.
-        Make sure to set up the CDS API for your account as describe in
+        Make sure to set up the CDS API for your account as described in
         https://cds.climate.copernicus.eu/how-to-api
     """
     # The docstring above is slightly different to the normal python one to
@@ -154,7 +233,8 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
 
     if cds_token is not None:
         os.environ["CDSAPI_KEY"] = cds_token
-    check_api_read()
+    if not dry_run:
+        check_api_read()
 
     if fntempl is None:
         fntempl = _default_template
@@ -163,29 +243,47 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
 
     freq = props['freq'].lower()
     product = props['product'].lower()
-    version = props['version']
+    if version is None:
+        # The CDR version of the local files, includes all sub-versions
+        version = split_version(props['version'])[0]
 
-    startdate = first_missing_date(props['datetime'], freq=freq)
+    # Check the whole local period for replaced images. This only uses
+    # metadata, data is downloaded only for new / replaced images.
+    inv = img_inventory(path, fntempl=fntempl)
+    first_local = inv.index[0].to_pydatetime()
+    next_missing = first_missing_date(props['datetime'], freq=freq)
+
+    cds = CDSDataset.from_cds(config=load_config(config))
 
     if not dry_run:
         print(
             f"Update C3S SM images: "
-            f"Fetching latest data for C3S SM CDR/ICDR {freq} {product} {version} "
-            f"after {startdate.isoformat()} into {path}.")
+            f"Fetching latest data for C3S SM CDR/ICDR {freq} {product} "
+            f"{version} ({', '.join(cds.resolve_versions(version))}) "
+            f"into {path}.")
 
-    _ = download_and_extract(
+    jobs = download_and_extract(
         path,
-        startdate=startdate,
+        startdate=first_local,
+        enddate=datetime.now(),
         freq=freq,
         version=version,
         product=product,
         keep_original=False,
-        dry_run=dry_run)
+        skip_existing=True,
+        dry_run=dry_run,
+        cds=cds)
 
     if dry_run:
-        # You can grab those with eg ``
-        print(path, str(startdate).replace(' ', 'T'), freq,
+        # First date that would be downloaded (new or replaced image)
+        if len(jobs) > 0:
+            startdate = min(min(j['dates']) for j in jobs)
+        else:
+            startdate = next_missing
+        print(path, str(pd.to_datetime(startdate)).replace(' ', 'T'), freq,
               version, product)
+    else:
+        _print_jobs(jobs)
 
 @click.command(
     "reshuffle",
@@ -198,14 +296,14 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
     '-s',
     type=click.STRING,
     default=None,
-    help="Format YYYY-MM-DD | First image time stamp to include in the"
+    help="Format YYYY-MM-DD | First image time stamp to include in the "
     "time series. [default: Date of the first available image]")
 @click.option(
     '--enddate',
     '-e',
     type=click.STRING,
     default=None,
-    help="Format YYYY-MM-DD | Last image time stamp to include in the"
+    help="Format YYYY-MM-DD | Last image time stamp to include in the "
     "time series. [default: Date of the last available image]")
 @click.option(
     '--parameters',
@@ -222,8 +320,8 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
     '--land',
     type=click.BOOL,
     default=True,
-    help="True or False | Activating this flag will exclude grid "
-    "cells over water are not converted to time series. "
+    help="True or False | Only convert grid cells over land to time "
+    "series. "
     "Leads to faster processing and smaller files, but a varying "
     "number of time series in each file.")
 @click.option(
@@ -236,24 +334,21 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
 @click.option(
     '--ignore_meta',
     type=click.BOOL,
-    default=True,
+    default=False,
     help="True or False | Activate to NOT transfer netcdf attributes"
-    " from images into time series files. E.g. for unsupported "
-    "data versions.")
+    " from images into time series files. Attributes are taken from the "
+    "latest image file.")
 @click.option(
     "--fntempl",
     type=click.STRING,
     default=None,
-    help="STRING CONTAINING {PLACEHOLDERS} | If image files don't "
-    "follow the usual naming convention, a custom template can "
-    "be given here. Must contain {placeholder} fields for "
-    "{freq}, {product}, {version} and {datetime}.")
+    help=_fntempl_help)
 @click.option(
     "--overwrite",
     type=click.BOOL,
     default=False,
     help="True or False | If this is True, then any files that already"
-    " exist in the `output_path`, will be replaced by the newly "
+    " exist in TS_PATH, will be replaced by the newly "
     "created ones. If this is False, we try to append data to "
     "existing files.")
 @click.option(
@@ -271,8 +366,17 @@ def cli_update_img(path, fntempl, cds_token=None, dry_run=False):
     default=1,
     help="NUMBER | Number of parallel processes for reading and "
     "writing data.")
+@click.option(
+    '--subversion',
+    type=click.BOOL,
+    default=True,
+    help="True or False | Add the variable `subversion` to the time series. "
+    "It contains the subversion of the image file that each value is taken "
+    "from (X.Y encoded as X*100+Y, e.g. v202505.2.0 -> 200). If multiple "
+    "subversions of an image exist, the latest one is always used.")
 def cli_reshuffle(img_path, ts_path, startdate, enddate, parameters, land,
-                  bbox, ignore_meta, fntempl, overwrite, imgbuffer, n_proc):
+                  bbox, ignore_meta, fntempl, overwrite, imgbuffer, n_proc,
+                  subversion=True):
     """
     Convert C3S SM image data into a (5x5 degrees chunked) time series format
     following CF conventions for 'Orthogonal multidimensional array representation'
@@ -323,7 +427,8 @@ def cli_reshuffle(img_path, ts_path, startdate, enddate, parameters, land,
         fntempl=fntempl,
         overwrite=overwrite,
         imgbuffer=imgbuffer,
-        n_proc=n_proc)
+        n_proc=n_proc,
+        subversion=subversion)
 
 
 @click.command(
@@ -337,25 +442,32 @@ def cli_reshuffle(img_path, ts_path, startdate, enddate, parameters, land,
     "--freq",
     type=click.STRING,
     default=None,
-    help="This option can be used to manually specify whether DAILY,"
-    "MONTHLY or DEKADAL data are processed.")
+    help="Deprecated, not needed anymore (new images are detected from "
+    "the image files). Only printed in --dry-run mode.")
 @click.option(
     "--fntempl",
     type=click.STRING,
     default=None,
-    help="In case image files don't follow the usual naming "
-    "convention, a custom template can be given here. Must "
-    "contain fields `freq`, `prod`, `vers` and `datetime`")
-@click.option("--dry-run", is_flag=False, default=False,
+    help=_fntempl_help)
+@click.option(
+    "--patch",
+    type=click.BOOL,
+    default=True,
+    help="True or False | Replace values in the time series for which a "
+    "newer subversion of the image file is available.")
+@click.option("--dry-run", type=click.BOOL, default=False,
               help="Do not actually reshuffle the images. Returns the "
-                   "chosen options instead. Can be grabbed with eg."
-                   "`read p1 p2 freq fn <<< $(c3s_sm update_ts ...)`")
-def cli_update_ts(img_path, ts_path, freq, fntempl, dry_run=False):
+                   "chosen options instead: image path, time series path, "
+                   "freq. Can be grabbed with e.g. "
+                   "`read p1 p2 freq <<< $(c3s_sm update_ts ...)`")
+def cli_update_ts(img_path, ts_path, freq, fntempl, patch=True,
+                  dry_run=False):
     """
-    Extend a locally existing C3S SM time series record by appending new data
-    from the image files. This will detect the time range of the time series
-    data and compare it against the available image data.
-    NOTE: Use the `c3s_sm reshuffle` program first do create a time series
+    Update a locally existing C3S SM time series record with the image data.
+    1) Values for which a newer subversion of the image is available (e.g.
+    v202505.2.0 replaces v202505.0.0) are replaced.
+    2) New data after the end of the time series is appended.
+    NOTE: Use the `c3s_sm reshuffle` program first to create a time series
     record to update with this function.
 
     \b
@@ -369,16 +481,53 @@ def cli_update_ts(img_path, ts_path, freq, fntempl, dry_run=False):
     # The docstring above is slightly different to the normal python one to
     # display it properly on the command line.
 
-    if not dry_run:
-        print(f"Extend time series in {ts_path} with image data from {img_path}")
-
     if fntempl is None:
         fntempl = _default_template
 
-    extend_ts(img_path, ts_path, fntempl=fntempl, freq=freq)
-
     if dry_run:
         print(img_path, ts_path, freq)
+        return
+
+    print(f"Update time series in {ts_path} with image data from {img_path}")
+
+    extend_ts(img_path, ts_path, fntempl=fntempl, patch=patch)
+
+
+@click.command(
+    "cds_info",
+    context_settings={'show_default': True},
+    short_help="Show the C3S SM versions and request options on the CDS.")
+@click.option(
+    "--config",
+    type=click.Path(exists=True, dir_okay=False),
+    default=None,
+    help=_config_help)
+def cli_cds_info(config=None):
+    """
+    Show the latest version, all CDR versions with their sub-versions and the
+    available request fields of the C3S SM dataset on the CDS.
+    This only reads public metadata, no data is downloaded.
+    """
+    cds = CDSDataset.from_cds(config=load_config(config))
+
+    print(f"Dataset: {cds.dataset}")
+    print(f"Latest CDR version: {cds.latest_cdr()}")
+    print("CDR versions (sub-versions):")
+    for cdr in cds.cdr_versions():
+        print(f"  {cdr}: {', '.join(cds.subversions(cdr))}")
+    deprecated = [v for v in cds.versions(include_deprecated=True)
+                  if split_version(v)[2]]
+    if len(deprecated) > 0:
+        print(f"Deprecated: {', '.join(deprecated)}")
+    vhelp = cds.help(cds.field('version'))
+    if vhelp:
+        print(f"Version notes: {vhelp}")
+    print("Request fields and options:")
+    for f in cds.fields:
+        opts = cds.options(f)
+        if len(opts) > 12:
+            opts = opts[:3] + ['...'] + opts[-3:]
+        print(f"  {f}: {', '.join(opts)}")
 
 @click.group(short_help="C3S SM Command Line Programs.")
 def c3s_sm():
@@ -389,3 +538,4 @@ c3s_sm.add_command(cli_download)
 c3s_sm.add_command(cli_update_img)
 c3s_sm.add_command(cli_reshuffle)
 c3s_sm.add_command(cli_update_ts)
+c3s_sm.add_command(cli_cds_info)

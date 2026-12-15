@@ -6,32 +6,58 @@ import pytest
 import subprocess
 from c3s_sm.download import download_and_extract
 from c3s_sm.misc import read_summary_yml
-from c3s_sm.const import dotrc
+from c3s_sm.cds import dotrc
+from c3s_sm.cds import CDSDataset
+from datetime import datetime
+
+snapshot = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'cds_snapshot')
+
 
 def test_download_dry_run():
+    cds = CDSDataset.from_dir(snapshot)
     with TemporaryDirectory() as outpath:
-        queries = download_and_extract(
+        jobs = download_and_extract(
             outpath, startdate=pd.to_datetime('2022-12-25').to_pydatetime(),
             enddate=pd.to_datetime('2023-01-05').to_pydatetime(),
-            version='v202212', dry_run=True,)
-        assert len(queries) == 2
+            version='v202212', dry_run=True, cds=cds)
+        assert len(jobs) == 2
 
         total_days = 0
-        for q in queries:
-            total_days += len(q['cdr']['request']['day'])
+        for q in jobs:
+            total_days += len(q['request']['day'])
         assert total_days == 12
 
-        assert queries[0]['cdr']['request']['type_of_record'] == 'cdr'
-        assert queries[0]['cdr']['request']['year'] == ['2022']
-        assert queries[0]['cdr']['request']['month'] == ['12']
-        assert queries[0]['cdr']['request']['day'] == ['25', '26', '27', '28', '29', '30', '31']
-        assert queries[0]['cdr']['request']['version'] == 'v202212'
+        assert jobs[0]['dataset'] == 'satellite-soil-moisture'
+        assert jobs[0]['request']['type_of_record'] == 'cdr'
+        assert jobs[0]['request']['year'] == ['2022']
+        assert jobs[0]['request']['month'] == ['12']
+        assert jobs[0]['request']['day'] == ['25', '26', '27', '28', '29', '30', '31']
+        assert jobs[0]['request']['version'] == 'v202212'
+        assert jobs[0]['target_dir'] == os.path.join(outpath, '2022')
 
-        assert queries[1]['icdr']['request']['type_of_record'] == 'icdr'
-        assert queries[1]['icdr']['request']['year'] == ['2023']
-        assert queries[1]['icdr']['request']['month'] == ['01']
-        assert queries[1]['icdr']['request']['day'] == ['01', '02', '03', '04', '05']
-        assert queries[1]['icdr']['request']['version'] == 'v202212'
+        assert jobs[1]['request']['type_of_record'] == 'icdr'
+        assert jobs[1]['request']['year'] == ['2023']
+        assert jobs[1]['request']['month'] == ['01']
+        assert jobs[1]['request']['day'] == ['01', '02', '03', '04', '05']
+        assert jobs[1]['request']['version'] == 'v202212'
+        assert jobs[1]['target_dir'] == os.path.join(outpath, '2023')
+
+        # nothing is downloaded in dry run mode
+        assert os.listdir(outpath) == []
+
+
+def test_download_dry_run_latest_subversion():
+    cds = CDSDataset.from_dir(snapshot)
+    with TemporaryDirectory() as outpath:
+        jobs = download_and_extract(
+            outpath, startdate=datetime(2026, 8, 1),
+            enddate=datetime(2026, 12, 31), product='passive', freq='dekadal',
+            version='v202505', dry_run=True, cds=cds)
+        assert [j['version'] for j in jobs] == ['v202505', 'v202505_2']
+        assert jobs[1]['request']['day'] == ['01', '11', '21']
+        assert jobs[1]['request']['month'] == ['09', '10', '11']
+
 
 @pytest.mark.skipif(("CDS_APIKEY" not in os.environ) and (not os.path.exists(dotrc)),
                     # To run this test on Github, the CDS_APIKEY env secret must be set (also in ci.yml!)

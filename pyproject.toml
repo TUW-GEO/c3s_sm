@@ -10,27 +10,29 @@ authors = [
 ]
 license = "MIT"
 readme = {file = "README.rst", content-type = "text/x-rst"}
-requires-python = ">=3.6"
+requires-python = ">=3.9"
 classifiers = [
-    "Development Status :: 4 - Beta",
-    "Programming Language :: Python"
+    "Development Status :: 5 - Production/Stable",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering"
 ]
 dependencies = [
-    "importlib-metadata; python_version<\"3.8\"",
     "numpy",
     "pandas",
     "pygeobase",
-    "pyresample",
+    "pygeogrids",
     "netCDF4",
     "xarray",
-    "pynetcf>=0.2.2",
+    "pynetcf>=0.5.0",
     "repurpose>=0.12",
     "parse",
     "cadati",
     "smecv_grid>=0.3",
-    "more_itertools",
     "click",
-    "cdsapi>=0.7.3"
+    "cdsapi>=0.7.3",
+    "requests",
+    "pyyaml"
 ]
 dynamic = ["version"]
 
@@ -54,7 +56,8 @@ docs = [
 ]
 testing = [
     "pytest",
-    "pytest-cov"
+    "pytest-cov",
+    "psutil"
 ]
 
 [project.scripts]
