@@ -115,7 +115,7 @@ jobs:
           fetch-depth: 0  # needed for setuptools_scm to determine version
       - uses: actions/setup-python@v6
         with:
-          python-version: '3.12'
+          python-version: '3.13'
       - name: Build sdist and wheel
         run: |
           pip install build twine
