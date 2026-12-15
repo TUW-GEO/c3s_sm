@@ -130,7 +130,7 @@ jobs:
 
   publish:
     name: Upload to PyPI 🚀
-    if: startsWith(github.ref, 'refs/tags/v') && startsWith(github.repository, 'awst-austria')
+    if: startsWith(github.ref, 'refs/tags/v') && startsWith(github.repository, 'TUW-GEO')
     needs: package
     runs-on: ubuntu-latest
     steps:

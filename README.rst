@@ -50,13 +50,24 @@ Download image data from CDS using the c3s_sm shell command
 
 .. code-block:: shell
 
-    c3s_sm download /tmp/c3s/img -s 2023-09-01 -e 2023-10-31 -v v202212
+    c3s_sm download /tmp/c3s/img -s 2023-09-01 -e 2023-10-31 -v v202505
 
 ... and convert them to time series
 
 .. code-block:: shell
 
     c3s_sm reshuffle /tmp/c3s/img /tmp/c3s/ts
+
+Keep both records up-to-date (e.g. in a daily cron job). New images and images
+that were replaced by a newer sub-version of the CDR (e.g. ``v202505_2``) are
+downloaded and integrated in the time series:
+
+.. code-block:: shell
+
+    c3s_sm update_img /tmp/c3s/img
+    c3s_sm update_ts /tmp/c3s/img /tmp/c3s/ts
+
+Use ``c3s_sm cds_info`` to see which versions are available on the CDS.
 
 Finally, in python, read the time series data for a location as pandas
 DataFrame.
@@ -67,14 +78,18 @@ DataFrame.
     >> ds = C3STs('/tmp/c3s/ts')
     >> ts = ds.read(18, 48)
 
-                      sm  sm_uncertainty  flag  ...  mode  sensor            t0
-    2023-09-01  0.222125        0.014661     0  ...     2     544  19601.100348
-    2023-09-02  0.213480        0.011166     0  ...     3   38432  19602.051628
-    2023-09-03  0.197324        0.014661     0  ...     3   33312  19602.945730
-                  ...             ...   ...  ...   ...     ...           ...
-    2023-10-29  0.265275        0.013192     0  ...     3   37408  19658.955236
-    2023-10-30  0.256964        0.011166     0  ...     3   38432  19660.085144
-    2023-10-31  0.241187        0.014661     0  ...     3   33312  19660.945730
+                      sm  sm_uncertainty  flag  ...  sensor            t0  subversion
+    2023-09-01  0.222125        0.014661     0  ...     544  19601.100348           0
+    2023-09-02  0.213480        0.011166     0  ...   38432  19602.051628           0
+    2023-09-03  0.197324        0.014661     0  ...   33312  19602.945730           0
+                  ...             ...   ...  ...     ...           ...         ...
+    2023-10-29  0.265275        0.013192     0  ...   37408  19658.955236           0
+    2023-10-30  0.256964        0.011166     0  ...   38432  19660.085144           0
+    2023-10-31  0.241187        0.014661     0  ...   33312  19660.945730           0
+
+The column ``subversion`` contains the sub-version of the image that each
+value was taken from (e.g. 200 for ``v202505.2.0``), so values of older
+sub-versions can be filtered.
 
 
 Tutorials
@@ -91,14 +106,20 @@ You can find the code for all examples in
 Supported Products
 ==================
 
-At the moment this package supports C3S soil moisture data
-in netCDF format (reading and time series creation)
-with a spatial sampling of 0.25 degrees.
+This package supports C3S soil moisture data in netCDF format with a spatial
+sampling of 0.25 degrees (download, reading and time series creation):
+
+- Surface soil moisture: ``combined``, ``active``, ``passive``
+- Root-zone soil moisture: ``rzsm``
+- Freeze/thaw: ``ft``
+
+each as ``daily``, ``dekadal`` (10-daily) and ``monthly`` images (where
+available on the CDS). See the documentation for the variable names.
 
 Build Docker image
 ==================
 
-For operational implementations, this package and be installed in a
+For operational implementations, this package can be installed in a
 docker container.
 
 - Check out the repo at the branch/tag/commit you want build
@@ -112,8 +133,14 @@ docker container.
 This will execute the commands from the Dockerfile. I.e. install a new environment
 with the checked out version of the c3s_sm package.
 
-To build and publish the image online, we have a GitHub Actions workflow in
-``.github/workflows/docker.yml``
+Images for each release are built and published to the GitHub container
+registry by the ``publish-docker-image`` job in ``.github/workflows/ci.yml``.
+In the container, use the ``c3s_sm`` command as described above, e.g.
+
+.. code::
+
+    docker run --rm -v /data/c3s:/data -v ~/.cdsapirc:/root/.cdsapirc \
+        c3s_sm:latest c3s_sm update_img /data/img
 
 
 Contribute
