@@ -39,10 +39,10 @@ def collect_ts_cov(data_path: str, n_proc=1, progressbar=False):
 
     def _func(f: str) -> tuple:
         cell = int(os.path.basename(f).split('.')[0])
-        ds = xr.open_dataset(f)
-        start = pd.to_datetime(min(ds['time'].values)).to_pydatetime()
-        end = pd.to_datetime(max(ds['time'].values)).to_pydatetime()
-        parameters = list(ds.data_vars)
+        with xr.open_dataset(f) as ds:
+            start = pd.to_datetime(min(ds['time'].values)).to_pydatetime()
+            end = pd.to_datetime(max(ds['time'].values)).to_pydatetime()
+            parameters = list(ds.data_vars)
 
         return start, end, cell, parameters
 

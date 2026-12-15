@@ -16,7 +16,8 @@ Version 1.0.0
   time series (images could be skipped before).
 - Time series attributes are taken from the latest image instead of the
   removed ``c3s_sm.metadata`` module (whose flag meanings were wrong);
-  integer variables keep their data type (were int64).
+  integer variables keep their data type (were int64). Image and time series
+  files are closed after reading (could not be deleted on Windows).
 - Breaking changes: ``download`` defaults to the latest CDR,
   ``ignore_meta`` is off by default, ``download_and_extract()`` returns a
   list of jobs, ``c3s_sm.metadata`` and ``download_c3ssm()`` were removed,

@@ -75,8 +75,9 @@ def parse_filename(data_dir, fntempl=_default_template):
         file_args, t, f = _parse(files, fntempl)
         if file_args is not None:
             file_args['datetime'] = '{datetime}'
-            file_vars = Dataset(os.path.join(curr, f)).variables.keys()
-            return file_args, list(file_vars), t
+            with Dataset(os.path.join(curr, f)) as ds:
+                file_vars = list(ds.variables.keys())
+            return file_args, file_vars, t
 
     raise IOError('No file name in passed directory fits to template')
 
