@@ -56,7 +56,8 @@ docs = [
 ]
 testing = [
     "pytest",
-    "pytest-cov",
+    "pytest-cov>=7",
+    "coverage>=7.10",
     "psutil"
 ]
 

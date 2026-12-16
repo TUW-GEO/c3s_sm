@@ -2,6 +2,9 @@
 [run]
 branch = True
 source = c3s_sm
+# measure code run in subprocesses (tests call the c3s_sm CLI);
+# pytest-cov>=7 no longer does this itself
+patch = subprocess
 omit = */_version.py
 
 [report]
